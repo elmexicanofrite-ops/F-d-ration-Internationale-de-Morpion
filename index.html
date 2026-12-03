@@ -70,6 +70,7 @@ async function sha(s){const b=await crypto.subtle.digest("SHA-256",new TextEncod
 async function boot(){document.getElementById("loginHelp").textContent="Connecte-toi avec ton identifiant FIM.";
  try{const u=await window.claude?.use("user");if(u&&await u.isOwner()){current=db.accounts.find(a=>a.role==="founder")||{id:"owner",username:"Fondateur",role:"founder",playerId:null};showApp()}}catch(e){}
  try{const d=await window.claude?.use("db");if(d){FORUM_LOCAL=false;FDB=d;subscribeForum(d);const s=await d.collection("edits").get();let ch=false;s.docs.forEach(x=>{if(applyEdit(x.id,x.data()))ch=true});if(ch)persist()}}catch(e){}
+ if(!FDB){try{const d=await neonDB();FORUM_LOCAL=false;FDB=d;subscribeForum(d);const s=await d.collection("edits").get();let ch=false;s.docs.forEach(x=>{if(applyEdit(x.id,x.data()))ch=true});if(ch)persist()}catch(e){console.warn("Base partagée indisponible, mode local :",e)}}
  if(!FDB){FORUM_LOCAL=true;FDB=localDB();subscribeForum(FDB)}
  if(document.getElementById("forum")?.classList.contains("active"))renderForum()}
 function applyEdit(pid,e){if(!e||(db.applied[pid]||0)>=e.t)return false;const p=db.players.find(x=>x.id===pid);if(!p)return false;if(e.name)p.name=String(e.name).slice(0,40);if(typeof e.bio==="string")p.bio=e.bio.slice(0,600);if(typeof e.avatar==="string"&&e.avatar.startsWith("data:image/"))p.avatar=e.avatar;const a=db.accounts.find(x=>x.playerId===pid);if(e.ph&&a)a.ph=String(e.ph);db.applied[pid]=e.t;return true}
@@ -213,6 +214,18 @@ function localDB(){const KEY="fimForumLocal",subs=[];let st={};const load=()=>{t
  mkDoc=(col,id)=>({id,set:async d=>{(st[col]||={})[id]=d;save();notify(col)},update:async d=>{if(!st[col]||!st[col][id])throw new Error("Élément introuvable");Object.assign(st[col][id],d);save();notify(col)},delete:async()=>{if(st[col])delete st[col][id];save();notify(col)}}),
  mkQ=(col,q={})=>({orderBy:(f,d)=>mkQ(col,{...q,ord:[f,d||"asc"]}),limit:n=>mkQ(col,{...q,lim:n}),get:async()=>docs(col,q),onSnapshot:cb=>{const s={col,q,cb};subs.push(s);setTimeout(()=>cb(docs(col,q)),0);return()=>{const i=subs.indexOf(s);if(i>=0)subs.splice(i,1)}},add:async d=>{const id=crypto.randomUUID().slice(0,12);(st[col]||={})[id]=d;save();notify(col);return mkDoc(col,id)},doc:id=>mkDoc(col,id)});
  window.addEventListener("storage",e=>{if(e.key===KEY){load();[...new Set(subs.map(s=>s.col))].forEach(notify)}});
+ return{collection:c=>mkQ(c),doc:path=>{const a=path.split("/");return mkDoc(a[0],a[1])}}}
+async function neonDB(){const API="/api/db",subs=[];
+ const call=async(op,col,id,data)=>{const r=await fetch(API,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({op,col,id,data})});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||"Erreur serveur");return j},
+ fetchCol=async(col,q)=>{const p=new URLSearchParams({col,lim:String(q.lim||500),dir:q.ord&&q.ord[1]==="desc"?"desc":"asc"});const r=await fetch(API+"?"+p,{cache:"no-store"});if(!r.ok)throw new Error("Lecture impossible");return (await r.json()).docs},
+ snap=rows=>({docs:rows.map(x=>({id:x.id,data:()=>JSON.parse(JSON.stringify(x.data))}))}),
+ poll=async s=>{if(s.busy){s.again=true;return}s.busy=true;try{const rows=await fetchCol(s.col,s.q),k=JSON.stringify(rows);if(k!==s.last){s.last=k;s.cb(snap(rows))}}catch(e){s.err&&s.err(e)}finally{s.busy=false;if(s.again){s.again=false;poll(s)}}},
+ refresh=col=>subs.filter(s=>s.col===col).forEach(poll),
+ mkDoc=(col,id)=>({id,set:async d=>{await call("set",col,id,d);refresh(col)},update:async d=>{await call("update",col,id,d);refresh(col)},delete:async()=>{await call("delete",col,id);refresh(col)}}),
+ mkQ=(col,q={})=>({orderBy:(f,d)=>mkQ(col,{...q,ord:[f,d||"asc"]}),limit:n=>mkQ(col,{...q,lim:n}),get:async()=>snap(await fetchCol(col,q)),onSnapshot:(cb,err)=>{const s={col,q,cb,err};subs.push(s);poll(s);return()=>{const i=subs.indexOf(s);if(i>=0)subs.splice(i,1)}},add:async d=>{const j=await call("add",col,null,d);refresh(col);return mkDoc(col,j.id)},doc:id=>mkDoc(col,id)});
+ await fetchCol("edits",{lim:1});
+ setInterval(()=>{if(!document.hidden)subs.forEach(poll)},2500);
+ document.addEventListener("visibilitychange",()=>{if(!document.hidden)subs.forEach(poll)});
  return{collection:c=>mkQ(c),doc:path=>{const a=path.split("/");return mkDoc(a[0],a[1])}}}
 function fGo(t){fTab=t;renderForum()}
 function followHTML(p){const me=current?meF():null;return `<div style="margin-top:14px"><span class="badge">${fol(p.id).length} abonné(s)</span> ${me&&me.id!==p.id?`<button class="btn sm" onclick="toggleFollow('${p.id}');openProfile('${p.id}')">${(FOLLOWS[me.id]||[]).includes(p.id)?"Se désabonner":"S’abonner"}</button>`:""}</div>`}
